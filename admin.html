@@ -1,0 +1,135 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex"><title>Admin - Gopal Kids Pre School</title>
+<style>
+body{font-family:system-ui,sans-serif;background:#fcfbff;color:#23267a;margin:0;padding:16px}
+main{max-width:600px;margin:auto}
+.card{background:#fff;border:1px solid #e0e1f3;border-radius:16px;padding:16px;margin-bottom:16px}
+input,select,textarea,button{font:inherit;width:100%;box-sizing:border-box;padding:11px;margin:5px 0;border-radius:10px;border:1px solid #c9cbea}
+button{background:#f28a0a;border:0;font-weight:700;color:#1d1f5c}
+button.small{width:auto;padding:7px 14px;margin-right:6px;background:#e6e8fb}
+.item{border-top:1px solid #e0e1f3;padding:10px 0;white-space:pre-line;overflow-wrap:anywhere}
+label{font-weight:700;font-size:14px;display:block;margin-top:8px}
+#msg{position:sticky;top:0;background:#23267a;color:#fff;padding:10px;border-radius:10px}
+#msg:empty{display:none}
+[hidden]{display:none!important}
+</style></head><body><main>
+<h2>Gopal Kids - Admin</h2>
+<p id="msg"></p>
+<form id="login" class="card">
+  <input id="email" type="email" placeholder="Admin email" required autocomplete="username">
+  <input id="password" type="password" placeholder="Password" required autocomplete="current-password">
+  <button>Login</button>
+</form>
+<div id="panel" hidden>
+  <form id="postForm" class="card">
+    <h3>New post / event</h3>
+    <label>Type<select id="pType"><option value="event">Event</option><option value="notice">Notice</option><option value="blog">Blog</option></select></label>
+    <label>Date (event ki date; aage ki date = Upcoming)<input id="pDate" type="date" required></label>
+    <label>Title<input id="pTitle" required></label>
+    <label>Details<textarea id="pText" rows="4"></textarea></label>
+    <label>Photo (optional)<input id="pImage" type="file" accept="image/*"></label>
+    <label>YouTube link (optional)<input id="pVideo" type="url"></label>
+    <button>Publish</button>
+  </form>
+  <form id="mediaForm" class="card">
+    <h3>Add to gallery</h3>
+    <label>Title<input id="mTitle" required></label>
+    <label>Photo<input id="mFile" type="file" accept="image/*"></label>
+    <label>Ya YouTube video link<input id="mVideo" type="url"></label>
+    <button>Add</button>
+  </form>
+  <div class="card"><h3>Posts</h3><div id="updates"></div></div>
+  <div class="card"><h3>Gallery</h3><div id="media"></div></div>
+  <div class="card"><h3>Admission enquiries</h3><div id="enquiries"></div></div>
+  <button id="logout">Logout</button>
+</div>
+</main>
+<script>
+const URL_ = "https://mulqpmryaygqvnrgyiqe.supabase.co", KEY = "sb_publishable_dRca0Yba4dUMKIdSIfPr0g_3XlyRT-3";
+const $ = id => document.getElementById(id);
+const say = t => $("msg").textContent = t;
+let token = sessionStorage.getItem("gk_token");
+
+async function api(path, opts = {}) {
+  const res = await fetch(URL_ + path, { ...opts, headers: { apikey: KEY, Authorization: "Bearer " + (token || KEY), ...opts.headers } });
+  const data = await res.json().catch(() => null);
+  if (res.status === 401 && token) { logout(); throw new Error("Session khatam. Dobara login karein."); }
+  if (!res.ok) throw new Error((data && (data.message || data.msg || data.error_description)) || "Error " + res.status);
+  return data;
+}
+const write = (path, method, body) => api("/rest/v1/" + path, { method, headers: { "Content-Type": "application/json", Prefer: "return=representation" }, body: body && JSON.stringify(body) })
+  .then(rows => { if (!rows || !rows.length) throw new Error("Permission nahi hai ya item nahi mila."); });
+
+async function upload(file) {
+  if (file.size > 5 * 1024 * 1024) throw new Error("Photo 5 MB se chhoti rakhein.");
+  const name = Date.now() + "-" + file.name.replace(/[^a-zA-Z0-9.]/g, "_");
+  await api("/storage/v1/object/media/" + name, { method: "POST", headers: { "Content-Type": file.type }, body: file });
+  return URL_ + "/storage/v1/object/public/media/" + name;
+}
+
+function button(text, fn) {
+  const b = document.createElement("button");
+  b.type = "button"; b.className = "small"; b.textContent = text;
+  b.onclick = () => fn().catch(e => say(e.message));
+  return b;
+}
+async function list(table, query, label) {
+  const rows = await api("/rest/v1/" + table + "?" + query);
+  const box = $(table);
+  box.textContent = rows.length ? "" : "Abhi kuch nahi hai.";
+  for (const r of rows) {
+    const d = document.createElement("div");
+    d.className = "item";
+    d.textContent = label(r) + "\n";
+    if (table !== "enquiries") d.append(button(r.published ? "Hide" : "Show", async () => { await write(table + "?id=eq." + r.id, "PATCH", { published: !r.published }); await refresh(); }));
+    d.append(button("Delete", async () => { if (!confirm("Delete karna hai?")) return; await write(table + "?id=eq." + r.id, "DELETE"); await refresh(); }));
+    box.append(d);
+  }
+}
+const hidden = r => r.published ? "" : " (hidden)";
+const refresh = () => Promise.all([
+  list("updates", "order=date.desc", r => `${r.date} | ${r.type} | ${r.title}${hidden(r)}`),
+  list("media", "order=created_at.desc", r => `${r.type} | ${r.title}${hidden(r)}`),
+  list("enquiries", "order=created_at.desc&limit=100", r => `${r.parent_name} - ${r.phone}\nChild: ${r.child_name || "-"} | Class: ${r.class_name || "-"}\n${r.message || ""}`)
+]);
+
+async function show() {
+  if ((await api("/rest/v1/rpc/is_admin", { method: "POST" })) !== true) { logout(); throw new Error("Ye account admin nahi hai."); }
+  $("login").hidden = true; $("panel").hidden = false;
+  await refresh();
+}
+function logout() {
+  token = null; sessionStorage.removeItem("gk_token");
+  $("login").hidden = false; $("panel").hidden = true;
+}
+$("logout").onclick = () => { logout(); say(""); };
+
+function onSubmit(id, fn) {
+  $(id).addEventListener("submit", async e => {
+    e.preventDefault();
+    const btn = e.target.querySelector("button");
+    btn.disabled = true; say("Wait...");
+    try { await fn(e.target); } catch (err) { say(err.message); }
+    btn.disabled = false;
+  });
+}
+onSubmit("login", async form => {
+  token = null;
+  const data = await api("/auth/v1/token?grant_type=password", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ email: $("email").value.trim(), password: $("password").value }) });
+  token = data.access_token; sessionStorage.setItem("gk_token", token);
+  await show(); form.reset(); say("");
+});
+onSubmit("postForm", async form => {
+  const file = $("pImage").files[0];
+  await write("updates", "POST", { type: $("pType").value, date: $("pDate").value, title: $("pTitle").value.trim(), summary: $("pText").value.trim(), image_url: file ? await upload(file) : null, video_url: $("pVideo").value.trim() || null, published: true });
+  form.reset(); await refresh(); say("Publish ho gaya.");
+});
+onSubmit("mediaForm", async form => {
+  const file = $("mFile").files[0], video = $("mVideo").value.trim();
+  if (!file === !video) throw new Error("Ya to photo chunein, ya video link (dono nahi).");
+  await write("media", "POST", { title: $("mTitle").value.trim(), type: file ? "photo" : "video", src: file ? await upload(file) : video, published: true });
+  form.reset(); await refresh(); say("Gallery mein add ho gaya.");
+});
+if (token) show().catch(e => say(e.message));
+</script></body></html>
